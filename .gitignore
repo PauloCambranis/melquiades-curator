@@ -1,0 +1,20 @@
+# Python / uv
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+build/
+dist/
+*.egg-info/
+
+# Machine-specific interpreter pin (system Python with the distro's Tk on this machine)
+.python-version
+
+# Curation data and exports: keep them out of the code repo
+*.curation.json
+*.curation.json.*
+*.curation.*.json
+*.tmp
+*.jsonl
+*.bio.txt
+*.annotated.csv
