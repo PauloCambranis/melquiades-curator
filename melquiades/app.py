@@ -10,24 +10,27 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
-from curator import model
-from curator.model import Session
-from curator.vim import Vim
+from melquiades import model
+from melquiades.model import Session
+from melquiades.vim import Vim
 
 STEPS = ["1 Inspect", "2 Entities", "3 Relations"]
 LOCKED_BG, EDIT_BG = "#f7f7f5", "#ffffff"
 ACCENT = "#2b6cb0"
 ARROW = "#ff1a1a"  # relation arrow in step 3
-SETTINGS = Path.home() / ".config" / "bert-curator" / "settings.json"
+SETTINGS = Path.home() / ".config" / "melquiades" / "settings.json"
+OLD_SETTINGS = Path.home() / ".config" / "bert-curator" / "settings.json"  # before the rename
 ZOOM_MIN, ZOOM_MAX = -4, 24
 PANEL_WIDTH = 440  # right panel width at zoom 0; scales with zoom
 
 
 def load_settings() -> dict:
-    try:
-        return json.loads(SETTINGS.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    for path in (SETTINGS, OLD_SETTINGS):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            pass
+    return {}
 
 
 def save_settings(settings: dict) -> None:
@@ -194,7 +197,7 @@ class App:
     # ------------------------------------------------------------------ layout
     def _build(self) -> None:
         root = self.root
-        root.title("BERT Curator")
+        root.title("Melquiades")
         root.geometry("1280x780")
         root.minsize(900, 560)
         style = ttk.Style()
@@ -382,7 +385,7 @@ class App:
     def _update_title(self) -> None:
         name = Path(self.session_path).name if self.session_path else (
             Path(self.session.csv_path).name if self.session else "")
-        self.root.title(f"{'* ' if self.dirty else ''}{name} — BERT Curator" if name else "BERT Curator")
+        self.root.title(f"{'* ' if self.dirty else ''}{name} — Melquiades" if name else "Melquiades")
 
     def autosave(self) -> None:
         if self.session and self.session_path and self.dirty:
@@ -1448,7 +1451,7 @@ class VariantDialog(simpledialog.Dialog):
 
 
 def main() -> None:
-    root = tk.Tk()
+    root = tk.Tk(className="Melquiades")  # WM_CLASS, for window-manager rules
     app = App(root)
     if len(sys.argv) > 1:
         arg = sys.argv[1]

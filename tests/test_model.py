@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from curator.model import (Session, bio_tags, export, find_hints, guess_text_column, load_csv,
+from melquiades.model import (Session, bio_tags, export, find_hints, guess_text_column, load_csv,
                            load_session, save_session)
 
 SAMPLE = Path(__file__).parent.parent / "sample.csv"
@@ -312,7 +312,7 @@ NEGATED = ("Angela Aguilar and her friend Cristian Nodal went viral as they inte
 
 
 def test_remap_entities_follow_edits():
-    from curator.model import Entity, remap_entities
+    from melquiades.model import Entity, remap_entities
     old = "CyaR represses ompX in E. coli"
     new = "CyaR does not repress the gene ompX in E. coli"
     ents = [Entity(1, "reg", 0, 4, "CyaR"), Entity(2, "gene", 15, 19, "ompX"), Entity(3, "verb", 5, 14, "represses")]
@@ -402,7 +402,7 @@ def test_export_with_variants(annotated, tmp_path):
 
 def test_backups_rotate_on_time_not_on_every_save(annotated, tmp_path, monkeypatch):
     import os
-    from curator import model as M
+    from melquiades import model as M
     s, _, _ = annotated
     path = tmp_path / "b.curation.json"
     save_session(s, str(path))

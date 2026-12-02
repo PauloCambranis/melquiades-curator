@@ -1,12 +1,33 @@
-# BERT Curator
+# Melquiades
 
-A small desktop panel for building NER and relation-extraction training data from a CSV.
-It uses only the Python standard library (Tkinter).
+A small desktop panel for building NER and relation-extraction training data for BERT from a CSV.
+It uses only the Python standard library (Tkinter), so there is nothing else to install.
+
+## Install
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (or pipx) and access to the repository.
 
 ```bash
-uv run python -m curator                 # start empty
-uv run python -m curator sample.csv      # open a CSV
-uv run python -m curator x.curation.json # resume a saved session
+uv tool install git+<repo-url>         # e.g. git+https://github.com/<user>/melquiades
+melquiades                             # start empty
+melquiades data.csv                    # open a CSV
+melquiades data.curation.json          # resume a saved session
+
+uv tool upgrade melquiades             # get the latest version
+uv tool uninstall melquiades
+```
+
+With pipx instead: `pipx install git+<repo-url>`, and `pipx upgrade melquiades` to update.
+
+**Linux:** use the system Python, which uses your distro's Tk with smooth, scalable fonts:
+`uv tool install --python /usr/bin/python3 git+<repo-url>`.
+uv's own Python only has one fixed-size bitmap font, so text looks rough and zoom does nothing.
+If the system Python lacks Tkinter, install it: `sudo apt install python3-tk` (Debian/Ubuntu),
+`sudo dnf install python3-tkinter` (Fedora), `sudo pacman -S tk` (Arch).
+On Windows and macOS any Python 3.12+ works. With Homebrew's Python on macOS, run `brew install python-tk` first.
+
+## Development
+```bash
+uv run python -m melquiades              # run from the source folder
 uv run pytest                            # tests
 ```
 
@@ -57,5 +78,5 @@ A variant is an edited copy of a document, saved as its own training example. A 
 
 The source CSV is never modified.
 
-## Python / Tk
-The project is pinned (`.python-version`) to the system Python, `/usr/bin/python3.14`. That Python uses Arch's `tk` package, which renders fonts with Xft, so they are smooth and scalable. uv's bundled Python also includes Tk, but it can only use one fixed-size bitmap font, which means zoom would have no effect. If `tk` is ever uninstalled, reinstall it with `sudo pacman -S tk`.
+## Python / Tk (this machine)
+The source folder is pinned (`.python-version`) to the system Python, `/usr/bin/python3.14`. That Python uses Arch's `tk` package, which renders fonts with Xft, so they are smooth and scalable. uv's bundled Python also includes Tk, but it can only use one fixed-size bitmap font, which means zoom would have no effect. If `tk` is ever uninstalled, reinstall it with `sudo pacman -S tk`.

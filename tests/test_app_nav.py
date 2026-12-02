@@ -2,13 +2,14 @@ import tkinter as tk
 
 import pytest
 
-from curator import app as A
-from curator import model
+from melquiades import app as A
+from melquiades import model
 
 
 @pytest.fixture
 def ui(tmp_path, monkeypatch):
     monkeypatch.setattr(A, "SETTINGS", tmp_path / "settings.json")
+    monkeypatch.setattr(A, "OLD_SETTINGS", tmp_path / "old-settings.json")
     try:
         root = tk.Tk()
     except tk.TclError:

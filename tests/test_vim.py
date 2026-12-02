@@ -2,8 +2,8 @@ import tkinter as tk
 
 import pytest
 
-from curator.app import ReadOnlyText
-from curator.vim import Vim
+from melquiades.app import ReadOnlyText
+from melquiades.vim import Vim
 
 KEYSYMS = {" ": "space", "$": "dollar", "^": "asciicircum", ".": "period", ",": "comma",
            "'": "apostrophe", "-": "minus", "_": "underscore", "(": "parenleft", ")": "parenright",
@@ -161,7 +161,7 @@ def test_disabled_vim_is_transparent(ed):
 
 
 def test_arrow_rects_cover_the_path_and_heads():
-    from curator.app import arrow_rects
+    from melquiades.app import arrow_rects
     rects = arrow_rects([(10, 40), (10, 10), (100, 10), (100, 40)], radius=6, heads=(False, True))
     covered = {(x + i, y + j) for x, y, w, h in rects for i in range(w) for j in range(h)}
     assert (50, 10) in covered and (10, 30) in covered and (100, 30) in covered   # the three straight runs
