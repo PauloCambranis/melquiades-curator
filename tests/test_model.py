@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from melquiades.model import (Session, bio_tags, export, find_hints, guess_text_column, load_csv,
+from melquiades.model import (TOKEN_RE, Session, bio_tags, export, find_hints, guess_text_column, load_csv,
                            load_session, save_session)
 
 SAMPLE = Path(__file__).parent.parent / "sample.csv"
@@ -137,7 +137,8 @@ def test_export(annotated, tmp_path):
     lines = out.read_text(encoding="utf-8").splitlines()
     rec = json.loads(lines[0])
     assert rec["id"] == "a1" and rec["status"] == "done"
-    assert rec["entities"][0] == {"id": "T1", "type": "Person", "start": 0, "end": 14, "text": "Angela Aguilar"}
+    assert rec["entities"][0] == {"id": "T1", "type": "Person", "start": 0, "end": 14, "text": "Angela Aguilar",
+                                  "token_start": 0, "token_end": 2}
     assert (tmp_path / "out.bio.txt").read_text(encoding="utf-8").startswith("Angela\tB-Person\nAguilar\tI-Person\n")
     _, rows = load_csv(str(tmp_path / "out.annotated.csv"))
     assert rows[0]["curated_text"] == EDITED and rows[1]["curated_text"] == ""
@@ -171,6 +172,22 @@ def test_export_ids_with_same_start():
     rec = s.to_record(doc)
     assert [(e["id"], e["text"]) for e in rec["entities"]] == [("T1", "Juan Gabriel"), ("T2", "Juan Gabriel Foundation")]
     assert len({e["id"] for e in rec["entities"]}) == 2
+
+
+def test_export_token_offsets_match_the_bio_tokens(annotated):
+    s, doc, _ = annotated
+    rec = s.to_record(doc)
+    tokens, tags, _ = bio_tags(doc.text, doc.entities)
+    assert rec["tokens"] == tokens
+    for e in rec["entities"]:
+        assert " ".join(tokens[e["token_start"]:e["token_end"]]) == " ".join(TOKEN_RE.findall(e["text"]))
+        assert tags[e["token_start"]] == f"B-{e['type']}"
+    # A span covering part of a token takes the whole token, as in the BIO file.
+    d = s.doc(2)
+    d.lock("ompTp is regulated")
+    d.add_entity("Person", 0, 4)
+    rec = s.to_record(d)
+    assert rec["tokens"][:2] == ["ompTp", "is"] and (rec["entities"][0]["token_start"], rec["entities"][0]["token_end"]) == (0, 1)
 
 
 def test_rename_entity_type(annotated):

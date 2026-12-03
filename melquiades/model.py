@@ -365,6 +365,7 @@ class Session:
         # internal ids reflect creation order and stay unchanged in the session.
         ordered = doc.sorted_entities()
         tid = {e.id: f"T{n}" for n, e in enumerate(ordered, start=1)}
+        spans = token_spans(doc.text)
         rec = {
             "id": doc.doc_id,
             "row": doc.row_index,
@@ -375,13 +376,15 @@ class Session:
             rec |= {"variant_of": doc.variant_of, "variant": doc.variant}
         return rec | {
             "entities": [
-                {"id": tid[e.id], "type": e.type, "start": e.start, "end": e.end, "text": e.text}
+                {"id": tid[e.id], "type": e.type, "start": e.start, "end": e.end, "text": e.text,
+                 **token_range(spans, e)}
                 for e in ordered
             ],
             "relations": [
                 {"type": t, "head": tid[h.id], "tail": tid[tl.id], "head_text": h.text, "tail_text": tl.text}
                 for t, h, tl in self.expand_relations(doc)
             ],
+            "tokens": [doc.text[a:b] for a, b in spans],
         }
 
 
@@ -528,21 +531,33 @@ def find_hints(text: str, known: dict[str, dict[str, int]], entities: list[Entit
 
 # --- export ---
 
+def token_spans(text: str) -> list[tuple[int, int]]:
+    """Character spans of the export tokens (the ones in the BIO file)."""
+    return [(m.start(), m.end()) for m in TOKEN_RE.finditer(text)]
+
+
+def token_range(spans: list[tuple[int, int]], e: Entity) -> dict:
+    """The tokens an entity touches, as {"token_start", "token_end"} with the end exclusive.
+    A token the entity only partly covers counts whole, as in the BIO file."""
+    idx = [i for i, (s, t) in enumerate(spans) if s < e.end and t > e.start]
+    return {"token_start": idx[0], "token_end": idx[-1] + 1} if idx else {}
+
+
 def bio_tags(text: str, entities: list[Entity]) -> tuple[list[str], list[str], int]:
     """Tokenize and BIO-tag. Overlaps are flattened: longer span wins, then earlier.
 
     Returns (tokens, tags, number_of_dropped_spans).
     """
-    spans = [(m.start(), m.end()) for m in TOKEN_RE.finditer(text)]
+    spans = token_spans(text)
     tags = ["O"] * len(spans)
     dropped = 0
     for e in sorted(entities, key=lambda e: (-(e.end - e.start), e.start, e.id)):
-        idx = [i for i, (s, t) in enumerate(spans) if s < e.end and t > e.start]
-        if not idx or any(tags[i] != "O" for i in idx):
+        r = token_range(spans, e)
+        if not r or any(tags[i] != "O" for i in range(r["token_start"], r["token_end"])):
             dropped += 1
             continue
-        tags[idx[0]] = f"B-{e.type}"
-        for i in idx[1:]:
+        tags[r["token_start"]] = f"B-{e.type}"
+        for i in range(r["token_start"] + 1, r["token_end"]):
             tags[i] = f"I-{e.type}"
     return [text[s:t] for s, t in spans], tags, dropped
 
