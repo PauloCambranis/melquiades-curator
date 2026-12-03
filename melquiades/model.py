@@ -28,6 +28,7 @@ PALETTE = [
 ]
 
 TOKEN_RE = re.compile(r"\w+|[^\w\s]")
+GLINER_TOKEN_RE = re.compile(r"\w+(?:[-_]\w+)*|\S")  # GLiNER's default word splitter
 WORD_RE = re.compile(r"\w")
 
 
@@ -713,12 +714,45 @@ def bio_tags(text: str, entities: list[Entity]) -> tuple[list[str], list[str], i
     return [text[s:t] for s, t in spans], tags, dropped
 
 
+def gliner_label(name: str) -> str:
+    """GLiNER reads labels as text: transcription_regulator -> transcription regulator."""
+    return name.replace("_", " ")
+
+
+def gliner_record(session: Session, doc: Doc) -> tuple[dict, int]:
+    """A training example in GLiNER's format, with relations in GLiREL's.
+
+    Tokens come from GLiNER's word splitter, so training matches what the model sees at
+    prediction time. A token that an entity covers only in part ("CRP" in "CRP-mediated")
+    is split at the entity's edge so no annotation is lost; the count of such splits is
+    returned. Token positions are inclusive at both ends, as GLiNER expects."""
+    cuts = {b for e in doc.entities for b in (e.start, e.end)}
+    spans, splits = [], 0
+    for m in GLINER_TOKEN_RE.finditer(doc.text):
+        inner = sorted(c for c in cuts if m.start() < c < m.end())
+        splits += bool(inner)
+        edges = [m.start(), *inner, m.end()]
+        spans += list(zip(edges, edges[1:]))
+    first = {a: i for i, (a, _) in enumerate(spans)}
+    last = {b: i for i, (_, b) in enumerate(spans)}
+    pos = {e.id: (first[e.start], last[e.end]) for e in doc.entities}
+    rec = {"id": doc.doc_id, "tokenized_text": [doc.text[a:b] for a, b in spans],
+           "ner": [[*pos[e.id], gliner_label(e.type)] for e in doc.sorted_entities()]}
+    if doc.variant:
+        rec["variant_of"] = doc.variant_of
+    end = lambda e: {"mention": e.text, "position": list(pos[e.id]), "type": gliner_label(e.type)}
+    rec["relations"] = [{"head": end(h), "tail": end(t), "relation_text": gliner_label(rt)}
+                        for rt, h, t in session.expand_relations(doc)]
+    return rec, splits
+
+
 def export(session: Session, jsonl_path: str, only_done: bool = False,
-           bio: bool = True, annotated_csv: bool = False) -> dict:
-    """Write <name>.jsonl and optionally <name>.bio.txt / <name>.annotated.csv."""
+           bio: bool = True, annotated_csv: bool = False, gliner: bool = False) -> dict:
+    """Write <name>.jsonl and optionally <name>.bio.txt / <name>.annotated.csv / <name>.gliner.json."""
     jsonl_path = Path(jsonl_path)
     stem = jsonl_path.with_suffix("")
-    outputs = [jsonl_path, stem.with_suffix(".bio.txt"), stem.with_suffix(".annotated.csv")]
+    outputs = [jsonl_path, stem.with_suffix(".bio.txt"), stem.with_suffix(".annotated.csv"),
+               stem.with_suffix(".gliner.json")]
     if Path(session.csv_path).resolve() in {p.resolve() for p in outputs}:
         raise ValueError("The export would overwrite the file the documents were loaded from. "
                          "Choose another name.")
@@ -726,7 +760,7 @@ def export(session: Session, jsonl_path: str, only_done: bool = False,
     docs = [d for _, orig in sorted(session.docs.items()) for d in [orig, *orig.variants]
             if d.locked and (d.done or not only_done)]
     stats = {"docs": len(docs), "variants": sum(bool(d.variant) for d in docs), "entities": 0,
-             "relations": 0, "bio_dropped": 0, "files": [str(jsonl_path)]}
+             "relations": 0, "bio_dropped": 0, "gliner_split": 0, "files": [str(jsonl_path)]}
 
     records: dict[int, list[dict]] = {}  # row -> records of the original and its variants
     with open(jsonl_path, "w", encoding="utf-8") as f:
@@ -767,5 +801,16 @@ def export(session: Session, jsonl_path: str, only_done: bool = False,
                         "variant_of": rec.get("variant_of", ""),
                     })
         stats["files"].append(str(csv_path))
+
+    if gliner:
+        gliner_path = stem.with_suffix(".gliner.json")
+        recs = []
+        for d in docs:
+            rec, splits = gliner_record(session, d)
+            recs.append(rec)
+            stats["gliner_split"] += splits
+        # A JSON list, as GLiNER's training scripts load it.
+        gliner_path.write_text(json.dumps(recs, ensure_ascii=False), encoding="utf-8")
+        stats["files"].append(str(gliner_path))
 
     return stats

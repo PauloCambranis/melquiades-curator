@@ -90,6 +90,11 @@ A variant is an edited copy of a document, saved as its own training example. A 
 - `<name>.jsonl`: one locked document per line, with `text`, char-offset `entities` (`end` exclusive) and directed `relations`. Entity ids (`T1`, `T2`…) are numbered in reading order, per document. Bidirectional relations are written in both directions. Each record also has `tokens` (the same tokens as the BIO file), and each entity has `token_start` / `token_end` into that list (end exclusive; a token the entity only partly covers counts whole). These are word-level tokens, not BERT subwords; for subwords use the character offsets with the tokenizer's `offset_mapping`.
 - `<name>.bio.txt` (optional): CoNLL `token<TAB>tag` lines. Where spans overlap, the longer span wins.
 - `<name>.annotated.csv` (optional): the original CSV plus `curated_text`, `entities_json`, `relations_json` and `variant_of`. Each variant is an extra row right after its original: a copy of the original row with the variant's id.
+- `<name>.gliner.json` (optional): training data for [GLiNER](https://github.com/urchade/GLiNER) (NER) and GLiREL (relations), as one JSON list.
+  - **Records**: each has `tokenized_text`, `ner` as `[first_token, last_token, label]` (**inclusive** end, as GLiNER expects), and `relations` as `{"head": {"mention", "position", "type"}, "tail": {...}, "relation_text"}`. Records also carry `id`, and variants carry `variant_of`, so you can keep an abstract and its variants in the same train/test split.
+  - **Labels**: underscores become spaces (`transcription regulator`), because GLiNER reads labels as text.
+  - **Tokens**: they come from GLiNER's own word splitter, which keeps hyphenated words whole (`PhoP-dependent`), so training matches prediction. Where an entity covers only part of such a word (`CRP` in `CRP-mediated`), the word is split at the entity's edge so the annotation is kept. The export reports how many. GLiNER's default splitter can't find those entities at prediction time, so either pre-split such words or accept the loss.
+  - **Span length**: GLiNER ignores entities longer than its `max_width` (often 12 tokens).
 - Variants appear in the JSONL right after their original, with `"variant_of": "<original id>"` and `"variant": "<name>"`, and in the BIO file as separate sentences.
 
 The source CSV is never modified.

@@ -1379,6 +1379,10 @@ class App:
         if stats["bio_dropped"]:
             msg += (f"\n\nNote: {stats['bio_dropped']} overlapping spans could not be represented in the "
                     "BIO file (the longer span was kept). The JSONL contains all of them.")
+        if stats["gliner_split"]:
+            msg += (f"\n\nGLiNER: {stats['gliner_split']} words were split where an entity covers only "
+                    "part of them (e.g. CRP in CRP-mediated). GLiNER's default splitter keeps such words "
+                    "whole, so it cannot find those entities at prediction time.")
         messagebox.showinfo("Export", msg, parent=self.root)
 
     def on_close(self) -> None:
@@ -1431,16 +1435,19 @@ class ExportDialog(simpledialog.Dialog):
         self.only_done = tk.BooleanVar(value=False)
         self.bio = tk.BooleanVar(value=True)
         self.csv = tk.BooleanVar(value=False)
+        self.gliner = tk.BooleanVar(value=False)
         ttk.Label(master, text="Writes <name>.jsonl with every locked document, plus:").pack(anchor="w", pady=(0, 6))
         ttk.Checkbutton(master, text="BIO token tags (<name>.bio.txt)", variable=self.bio).pack(anchor="w")
         ttk.Checkbutton(master, text="Annotated copy of the CSV (<name>.annotated.csv)",
                         variable=self.csv).pack(anchor="w")
+        ttk.Checkbutton(master, text="GLiNER / GLiREL training data (<name>.gliner.json)",
+                        variable=self.gliner).pack(anchor="w")
         ttk.Checkbutton(master, text="Only documents marked done", variable=self.only_done).pack(
             anchor="w", pady=(6, 0))
 
     def apply(self):
         self.result = {"only_done": self.only_done.get(), "bio": self.bio.get(),
-                       "annotated_csv": self.csv.get()}
+                       "annotated_csv": self.csv.get(), "gliner": self.gliner.get()}
 
 
 class VariantDialog(simpledialog.Dialog):

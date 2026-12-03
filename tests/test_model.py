@@ -517,3 +517,37 @@ def test_export_never_overwrites_its_source(tmp_path):
     with pytest.raises(ValueError):
         export(s, str(path))
     assert export(s, str(tmp_path / "data.curated.jsonl"))["docs"] == 1
+
+
+def test_gliner_export(annotated, tmp_path):
+    from melquiades.model import gliner_record
+    s, doc, _ = annotated
+    out = tmp_path / "out.jsonl"
+    stats = export(s, str(out), gliner=True)
+    recs = json.loads((tmp_path / "out.gliner.json").read_text(encoding="utf-8"))
+    assert stats["files"][-1].endswith("out.gliner.json") and len(recs) == 1
+    r = recs[0]
+    words = r["tokenized_text"]
+    assert r["id"] == "a1" and words[:2] == ["Angela", "Aguilar"]
+    # Inclusive token ends; every span reads back as its entity.
+    assert [" ".join(words[a:b + 1]) for a, b, _ in r["ner"]] == [
+        "Angela Aguilar", "Cristian Nodal", "Amor Eterno", "Juan Gabriel"]
+    assert {lab for *_, lab in r["ner"]} == {"Person", "Song"}
+    rels = {(x["relation_text"], x["head"]["mention"], x["tail"]["mention"]) for x in r["relations"]}
+    assert rels == {("is married to", "Angela Aguilar", "Cristian Nodal"),
+                    ("is married to", "Cristian Nodal", "Angela Aguilar"),
+                    ("is authored by", "Amor Eterno", "Juan Gabriel")}
+    head = r["relations"][0]["head"]
+    assert " ".join(words[head["position"][0]:head["position"][1] + 1]) == head["mention"]
+
+    # Hyphenated words stay whole, as in GLiNER, unless an entity covers part of one.
+    s.add_entity_type("gene_regulator")
+    d = s.doc(2)
+    d.lock("CRP-mediated repression of gadY-gadW and lacZ-lacY")
+    for sub in ("CRP", "gadY", "gadW"):
+        d.add_entity("gene_regulator", *span(d.text, sub))
+    rec, splits = gliner_record(s, d)
+    assert splits == 2
+    assert rec["tokenized_text"] == ["CRP", "-mediated", "repression", "of", "gadY", "-", "gadW", "and", "lacZ-lacY"]
+    assert [(a, b, lab) for a, b, lab in rec["ner"]] == [(0, 0, "gene regulator"), (4, 4, "gene regulator"),
+                                                         (6, 6, "gene regulator")]
