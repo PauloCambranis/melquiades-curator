@@ -433,6 +433,20 @@ class Session:
     def add_relation(self, doc: Doc, rtype: str, head: int, tail: int) -> Relation:
         return doc.add_relation(rtype, head, tail, self.relation_type(rtype).bidirectional)
 
+    def link_all_mentions(self, doc: Doc, rid: int) -> list[Relation]:
+        """Copy a relation to every other mention of its head and tail: entities with the
+        same type and text. Pairs that already exist are left alone. Returns the new ones."""
+        r = next(x for x in doc.relations if x.id == rid)
+        same = lambda e: [x.id for x in doc.sorted_entities() if (x.type, x.text) == (e.type, e.text)]
+        added = []
+        for h in same(doc.entity(r.head)):
+            for t in same(doc.entity(r.tail)):
+                try:
+                    added.append(self.add_relation(doc, r.type, h, t))
+                except ValueError:  # already there, or an entity paired with itself
+                    pass
+        return added
+
     def expand_relations(self, doc: Doc) -> list[tuple[str, Entity, Entity]]:
         """Directed (type, head, tail) triples; bidirectional pairs appear twice."""
         out = []

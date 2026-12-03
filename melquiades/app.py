@@ -53,6 +53,19 @@ def darken(color: str, factor: float = 0.55) -> str:
     return "#%02x%02x%02x" % (int(r * factor), int(g * factor), int(b * factor))
 
 
+def mention_names(doc) -> dict[int, str]:
+    """Entity id -> its text, numbered in reading order when the text occurs more than
+    once ("IciA protein #2"), so repeated mentions can be told apart in the lists."""
+    total, seen, names = {}, {}, {}
+    ordered = doc.sorted_entities()
+    for e in ordered:
+        total[e.text] = total.get(e.text, 0) + 1
+    for e in ordered:
+        seen[e.text] = seen.get(e.text, 0) + 1
+        names[e.id] = f"{e.text} #{seen[e.text]}" if total[e.text] > 1 else e.text
+    return names
+
+
 def arrow_rects(points: list[tuple[float, float]], radius: float, heads: tuple[bool, bool],
                 thickness: int = 2, head_size: int = 5) -> list[tuple[int, int, int, int]]:
     """Rasterize a polyline with rounded corners, plus downward arrowheads at the
@@ -174,6 +187,7 @@ class App:
         self.active_etype: str | None = None
         self.active_rtype: str | None = None
         self.pending_head: int | None = None
+        self._keep_rel: int | None = None  # relation to reselect when the step 3 panel is rebuilt
         self.hover_eid: int | None = None
 
         base = tkfont.nametofont("TkDefaultFont")
@@ -244,6 +258,7 @@ class App:
         ttk.Checkbutton(info, text="Vim keys", variable=self.vim_var,
                         command=self.toggle_vim).pack(side="right", padx=(10, 0))
         self.hints_var = tk.BooleanVar(value=bool(self.settings.get("hints", True)))
+        self.all_mentions_var = tk.BooleanVar(value=bool(self.settings.get("all_mentions", False)))
         ttk.Checkbutton(info, text="Entity hints", variable=self.hints_var,
                         command=self.toggle_hints).pack(side="right", padx=(10, 0))
         self.random_var = tk.BooleanVar(value=False)
@@ -876,9 +891,10 @@ class App:
         for et, color in colors.items():
             tree.tag_configure(f"t:{et}", background=color)
         tree.tag_configure("head", background="#c05621", foreground="white")
+        name = mention_names(d)
         for e in d.sorted_entities():
             tags = ("head",) if e.id == self.pending_head else (f"t:{e.type}",)
-            tree.insert("", "end", iid=str(e.id), values=(e.text, e.type), tags=tags)
+            tree.insert("", "end", iid=str(e.id), values=(name[e.id], e.type), tags=tags)
         tree.bind("<Motion>", lambda ev: self.hover(tree.identify_row(ev.y)))
         tree.bind("<Leave>", lambda ev: self.hover(""))
         tree.bind("<ButtonRelease-1>", lambda ev: self.pick(tree.identify_row(ev.y)))
@@ -909,15 +925,22 @@ class App:
             ttk.Checkbutton(controls, text="bidirectional", variable=var,
                             command=lambda rt=rt, v=var: self.set_bidirectional(rt, v.get())).pack(side="left")
 
+        ttk.Checkbutton(p, text="New relations: link all mentions (same text and type)",
+                        variable=self.all_mentions_var, command=self.toggle_all_mentions).pack(anchor="w")
         ttk.Label(p, text=f"Relations in this document ({len(d.relations)})",
                   font=self.font_head).pack(anchor="w", pady=(10, 0))
         rtree = self._tree(p, [("rel", "Relation", 340)], 5)
         for r in d.relations:
             h, t = d.entity(r.head), d.entity(r.tail)
             left = "<-" if self.session.relation_type(r.type).bidirectional else "-"
-            rtree.insert("", "end", iid=str(r.id), values=(f"{h.text}  {left}[{r.type}]->  {t.text}",))
+            rtree.insert("", "end", iid=str(r.id), values=(f"{name[h.id]}  {left}[{r.type}]->  {name[t.id]}",))
         rtree.bind("<Delete>", lambda _e: self.delete_selected_relation(rtree))
         rtree.bind("<<TreeviewSelect>>", lambda _e: self.show_relation(rtree.selection()))
+        keep, self._keep_rel = self._keep_rel, None
+        if keep is not None and rtree.exists(str(keep)):
+            rtree.selection_set(str(keep))  # still selected after "Link all mentions"
+        ttk.Button(p, text="Link all mentions of the selected relation",
+                   command=lambda: self.link_all_mentions(rtree)).pack(fill="x", pady=(0, 2))
         ttk.Button(p, text="Delete selected relation",
                    command=lambda: self.delete_selected_relation(rtree)).pack(fill="x")
 
@@ -1048,9 +1071,31 @@ class App:
             self.say(str(err))
             return
         self.pending_head = None
+        more = self.session.link_all_mentions(d, r.id) if self.all_mentions_var.get() else []
         self.touch()
         self.refresh()
-        self.say(f"Recorded: {d.entity(r.head).text} {r.type} {d.entity(r.tail).text}. Pick the next head.")
+        also = f" (+{len(more)} for the other mentions)" if more else ""
+        self.say(f"Recorded: {d.entity(r.head).text} {r.type} {d.entity(r.tail).text}{also}. Pick the next head.")
+
+    def link_all_mentions(self, rtree) -> None:
+        sel = rtree.selection()
+        if not sel:
+            self.say("Select a relation in 'Relations in this document' first.")
+            return
+        d = self.doc
+        r = next(x for x in d.relations if x.id == int(sel[0]))
+        added = self.session.link_all_mentions(d, r.id)
+        h, t = d.entity(r.head), d.entity(r.tail)
+        if added:
+            self.touch()
+            self._keep_rel = r.id
+            self.refresh()
+        self.say(f"{h.text} {r.type} {t.text}: " + (f"added {len(added)} relations for the other mentions."
+                                                    if added else "every mention is already linked."))
+
+    def toggle_all_mentions(self) -> None:
+        self.settings["all_mentions"] = self.all_mentions_var.get()
+        save_settings(self.settings)
 
     def new_relation_type(self) -> None:
         name = simpledialog.askstring("New relation type", "Name (e.g. is_married_to):", parent=self.root)

@@ -553,3 +553,27 @@ def test_gliner_export(annotated, tmp_path):
     assert rec["tokenized_text"] == ["CRP", "-mediated", "repression", "of", "gadY", "-", "gadW", "and", "lacZ-lacY"]
     assert [(a, b, lab) for a, b, lab in rec["ner"]] == [(0, 0, "gene regulator"), (4, 4, "gene regulator"),
                                                          (6, 6, "gene regulator")]
+
+
+def test_link_all_mentions():
+    s = Session.from_file(str(SAMPLE), "text")
+    s.add_entity_type("regulator"); s.add_entity_type("gene")
+    s.add_relation_type("represses"); s.add_relation_type("binds", bidirectional=True)
+    d = s.doc(0)
+    d.lock("inhibition by IciA protein ; binding of IciA protein to the IciA I site of dnaA ; "
+           "by two IciA protein dimers on dnaA")
+    import re
+    iciA = [d.add_entity("regulator", m.start(), m.end()) for m in re.finditer("IciA protein", d.text)]
+    dnaA = [d.add_entity("gene", m.start(), m.end()) for m in re.finditer("dnaA", d.text)]
+    other = d.add_entity("gene", *span(d.text, "IciA I"))  # different text: not a mention of IciA protein
+    r = s.add_relation(d, "represses", iciA[0].id, dnaA[0].id)
+    added = s.link_all_mentions(d, r.id)
+    assert len(added) == 5 and len(d.relations) == 6  # 3 x 2 pairs
+    assert {(x.head, x.tail) for x in d.relations} == {(h.id, t.id) for h in iciA for t in dnaA}
+    assert s.link_all_mentions(d, r.id) == []  # nothing left to add
+    assert all(other.id not in (x.head, x.tail) for x in d.relations)
+    # Bidirectional: a reversed pair counts as existing; an entity is never paired with itself.
+    b = s.add_relation(d, "binds", iciA[0].id, iciA[1].id)
+    added = s.link_all_mentions(d, b.id)
+    assert {frozenset((x.head, x.tail)) for x in added} == {frozenset((iciA[0].id, iciA[2].id)),
+                                                            frozenset((iciA[1].id, iciA[2].id))}
