@@ -18,6 +18,8 @@ STEPS = ["1 Inspect", "2 Entities", "3 Relations"]
 LOCKED_BG, EDIT_BG = "#f7f7f5", "#ffffff"
 ACCENT = "#2b6cb0"
 ARROW = "#ff1a1a"  # relation arrow in step 3
+DATA_FILETYPES = [("Data files", "*.csv *.tsv *.txt *.jsonl *.ndjson"), ("CSV / TSV", "*.csv *.tsv"),
+                  ("Text, one document per line", "*.txt"), ("JSON Lines", "*.jsonl *.ndjson"), ("All files", "*")]
 SETTINGS = Path.home() / ".config" / "melquiades" / "settings.json"
 OLD_SETTINGS = Path.home() / ".config" / "bert-curator" / "settings.json"  # before the rename
 ZOOM_MIN, ZOOM_MAX = -4, 24
@@ -211,7 +213,7 @@ class App:
 
         bar = ttk.Frame(root, padding=(8, 6))
         bar.pack(side="top", fill="x")
-        for label, cmd in [("Open CSV", self.open_csv), ("Open session", self.open_session),
+        for label, cmd in [("Open data", self.open_csv), ("Open session", self.open_session),
                            ("Save session", self.save_session), ("Export", self.export_dialog)]:
             ttk.Button(bar, text=label, command=cmd).pack(side="left", padx=(0, 4))
         ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
@@ -477,7 +479,7 @@ class App:
             panel = self._clear_panel()
             self._header(panel, "Welcome", "Open a CSV file to start a new session, or open a saved "
                          "session (.curation.json) to continue where you left off.")
-            ttk.Button(panel, text="Open CSV...", style="Accent.TButton", command=self.open_csv).pack(fill="x", pady=2)
+            ttk.Button(panel, text="Open data file...", style="Accent.TButton", command=self.open_csv).pack(fill="x", pady=2)
             ttk.Button(panel, text="Open session...", command=self.open_session).pack(fill="x", pady=2)
             self._update_steps(0)
             return
@@ -1251,33 +1253,53 @@ class App:
         return self.save_session() if ans else True
 
     def open_csv(self, path: str | None = None) -> None:
+        """Open a data file: CSV/TSV, plain text or JSONL (see model.load_table)."""
         if not self._confirm_discard():
             return
-        path = path or filedialog.askopenfilename(
-            parent=self.root, title="Open CSV", filetypes=[("CSV files", "*.csv"), ("All files", "*")])
+        path = path or filedialog.askopenfilename(parent=self.root, title="Open data file", filetypes=DATA_FILETYPES)
         if not path:
             return
         try:
-            columns, rows = model.load_csv(path)
+            columns, rows = model.load_table(path)
+            records = model.read_jsonl(path) if Path(path).suffix.lower() in (".jsonl", ".ndjson") else []
         except Exception as e:
-            messagebox.showerror("Open CSV", f"Could not read the CSV:\n{e}", parent=self.root)
+            messagebox.showerror("Open data file", f"Could not read the file:\n{e}", parent=self.root)
             return
         if not columns or not rows:
-            messagebox.showerror("Open CSV", "The CSV has no rows.", parent=self.root)
+            messagebox.showerror("Open data file", "The file has no documents.", parent=self.root)
             return
-        choice = ColumnDialog(self.root, columns, model.guess_text_column(columns, rows)).result
+        annotated = model.count_annotations(records)
+        if columns == ["text"] and not annotated[0]:
+            choice = ("text", None, False, False)  # a .txt file: nothing to choose
+        else:
+            choice = ColumnDialog(self.root, columns, model.guess_text_column(columns, rows), annotated).result
         if not choice:
             return
-        s = Session(str(Path(path).resolve()), *choice)
+        text_col, id_col, import_ann, keep_done = choice
+        s = Session(str(Path(path).resolve()), text_col, id_col)
         s.columns, s.rows = columns, rows
-        self.session, self.session_path, self.dirty = s, None, False
+        stats = s.import_annotations(records, keep_done) if import_ann else None
+        self.session, self.session_path, self.dirty = s, None, bool(stats and stats["docs"])
         self.random_var.set(False)
         self.random_check.configure(state="normal")
         self.active_etype = self.active_rtype = None
         self.variant_name = ""
         self._update_title()
         self.render()
-        self.say(f"Loaded {len(rows)} documents. Use 'Save session' to enable autosave.")
+        msg = f"Loaded {len(rows)} documents"
+        if stats:
+            variants = f" and {stats['variants']} variants" if stats["variants"] else ""
+            msg += (f"; imported annotations for {stats['docs'] - stats['variants']} documents{variants} "
+                    f"({stats['entities']} entities, {stats['relations']} relations)")
+            skipped = [f"{stats[k]} {k.split('_')[1]}" for k in
+                       ("skipped_entities", "skipped_relations", "skipped_variants") if stats[k]]
+            if skipped:
+                msg += f"; skipped {', '.join(skipped)} that did not match the text"
+        else:
+            variants = sum(bool(r.get("variant_of")) for r in records)
+            if variants:
+                msg += f" ({variants} variant records left out)"
+        self.say(msg + ". Use 'Save session' to enable autosave.")
 
     def open_session(self, path: str | None = None) -> None:
         if not self._confirm_discard():
@@ -1291,10 +1313,10 @@ class App:
             try:
                 s = model.load_session(path)
             except FileNotFoundError as missing:
-                messagebox.showinfo("Find CSV", f"The session's CSV was not found:\n{missing}\n\n"
+                messagebox.showinfo("Find data file", f"The session's data file was not found:\n{missing}\n\n"
                                     "Please locate it.", parent=self.root)
-                csv_path = filedialog.askopenfilename(parent=self.root, title="Locate CSV",
-                                                      filetypes=[("CSV files", "*.csv")])
+                csv_path = filedialog.askopenfilename(parent=self.root, title="Locate data file",
+                                                      filetypes=DATA_FILETYPES)
                 if not csv_path:
                     return
                 s = model.load_session(path, csv_path)
@@ -1341,13 +1363,14 @@ class App:
         csv_path = Path(self.session.csv_path)
         path = filedialog.asksaveasfilename(
             parent=self.root, title="Export JSONL", initialdir=csv_path.parent,
-            initialfile=f"{csv_path.stem}.jsonl", defaultextension=".jsonl",
+            initialfile=f"{csv_path.stem}{'.curated' if csv_path.suffix.lower() == '.jsonl' else ''}.jsonl",
+            defaultextension=".jsonl",
             filetypes=[("JSON Lines", "*.jsonl")])
         if not path:
             return
         try:
             stats = model.export(self.session, path, **opts)
-        except OSError as e:
+        except (OSError, ValueError) as e:
             messagebox.showerror("Export", str(e), parent=self.root)
             return
         variants = f" (including {stats['variants']} variants)" if stats["variants"] else ""
@@ -1365,12 +1388,13 @@ class App:
 
 
 class ColumnDialog(simpledialog.Dialog):
-    """Ask which CSV column holds the text and which (optional) holds the id."""
+    """Ask which column holds the text and which (optional) holds the id, and for a
+    JSONL file with annotations, whether to import them."""
 
     NO_ID = "(row number)"
 
-    def __init__(self, parent, columns: list[str], guess: str):
-        self.columns, self.guess, self.result = columns, guess, None
+    def __init__(self, parent, columns: list[str], guess: str, annotated: tuple[int, int] = (0, 0)):
+        self.columns, self.guess, self.annotated, self.result = columns, guess, annotated, None
         super().__init__(parent, "Choose columns")
 
     def body(self, master):
@@ -1383,11 +1407,19 @@ class ColumnDialog(simpledialog.Dialog):
         self.id_cb = ttk.Combobox(master, values=[self.NO_ID] + self.columns, state="readonly", width=30)
         self.id_cb.set(guess_id)
         self.id_cb.grid(row=1, column=1, padx=4, pady=4)
+        self.import_ann, self.keep_done = tk.BooleanVar(value=bool(self.annotated[0])), tk.BooleanVar(value=False)
+        if self.annotated[0]:
+            docs, ents = self.annotated
+            ttk.Checkbutton(master, text=f"Import annotations ({ents} entities in {docs} records)",
+                            variable=self.import_ann).grid(row=2, column=0, columnspan=2, sticky="w", padx=4, pady=(8, 2))
+            ttk.Checkbutton(master, text="Keep their 'done' status (otherwise they open for review)",
+                            variable=self.keep_done).grid(row=3, column=0, columnspan=2, sticky="w", padx=4)
         return self.text_cb
 
     def apply(self):
         id_col = self.id_cb.get()
-        self.result = (self.text_cb.get(), None if id_col == self.NO_ID else id_col)
+        self.result = (self.text_cb.get(), None if id_col == self.NO_ID else id_col,
+                       self.import_ann.get(), self.keep_done.get())
 
 
 class ExportDialog(simpledialog.Dialog):

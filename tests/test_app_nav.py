@@ -17,7 +17,7 @@ def ui(tmp_path, monkeypatch):
     csv = tmp_path / "docs.csv"
     csv.write_text("text\n" + "".join(f"document number {i}\n" for i in range(30)), encoding="utf-8")
     app = A.App(root)
-    app.session = model.Session.from_csv(str(csv), "text")
+    app.session = model.Session.from_file(str(csv), "text")
     app._write_session(str(tmp_path / "docs.curation.json"))  # autosave is on from here
     app.render()
     root.update()

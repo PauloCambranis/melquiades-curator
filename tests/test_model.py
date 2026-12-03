@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from melquiades.model import (TOKEN_RE, Session, bio_tags, export, find_hints, guess_text_column, load_csv,
+from melquiades.model import (TOKEN_RE, Session, bio_tags, export, find_hints, guess_text_column, load_table,
                            load_session, save_session)
 
 SAMPLE = Path(__file__).parent.parent / "sample.csv"
@@ -18,7 +18,7 @@ def span(text, sub):
 
 @pytest.fixture
 def annotated():
-    s = Session.from_csv(str(SAMPLE), "text", "id")
+    s = Session.from_file(str(SAMPLE), "text", "id")
     doc = s.doc(0)
     doc.lock(EDITED)  # step 1: "aguilar" -> "Aguilar"
     s.add_entity_type("Person")
@@ -37,11 +37,11 @@ def annotated():
 
 
 def test_csv_loading():
-    cols, rows = load_csv(str(SAMPLE))
+    cols, rows = load_table(str(SAMPLE))
     assert cols == ["id", "source", "text"]
     assert len(rows) == 3
     assert guess_text_column(cols, rows) == "text"
-    s = Session.from_csv(str(SAMPLE), "text", "id")
+    s = Session.from_file(str(SAMPLE), "text", "id")
     assert s.doc(1).doc_id == "a2"
     assert "aguilar" in s.doc(0).original_text
 
@@ -94,7 +94,7 @@ def test_deletes_cascade(annotated):
 
 
 def test_bio_with_overlap():
-    s = Session.from_csv(str(SAMPLE), "text")
+    s = Session.from_file(str(SAMPLE), "text")
     s.add_entity_type("Org")
     s.add_entity_type("Person")
     doc = s.doc(0)
@@ -110,7 +110,7 @@ def test_bio_with_overlap():
 
 
 def test_names_are_normalized():
-    s = Session.from_csv(str(SAMPLE), "text")
+    s = Session.from_file(str(SAMPLE), "text")
     assert s.add_relation_type("  is married  to ").name == "is_married_to"
     with pytest.raises(ValueError):
         s.add_entity_type("   ")
@@ -140,7 +140,7 @@ def test_export(annotated, tmp_path):
     assert rec["entities"][0] == {"id": "T1", "type": "Person", "start": 0, "end": 14, "text": "Angela Aguilar",
                                   "token_start": 0, "token_end": 2}
     assert (tmp_path / "out.bio.txt").read_text(encoding="utf-8").startswith("Angela\tB-Person\nAguilar\tI-Person\n")
-    _, rows = load_csv(str(tmp_path / "out.annotated.csv"))
+    _, rows = load_table(str(tmp_path / "out.annotated.csv"))
     assert rows[0]["curated_text"] == EDITED and rows[1]["curated_text"] == ""
 
     assert export(s, str(out), only_done=False)["docs"] == 2
@@ -162,7 +162,7 @@ def test_export_ids_follow_reading_order(annotated):
 
 
 def test_export_ids_with_same_start():
-    s = Session.from_csv(str(SAMPLE), "text")
+    s = Session.from_file(str(SAMPLE), "text")
     s.add_entity_type("Org")
     s.add_entity_type("Person")
     doc = s.doc(0)
@@ -240,7 +240,7 @@ def test_rename_then_bio(annotated):
 
 
 def test_sequential_neighbor():
-    s = Session.from_csv(str(SAMPLE), "text")
+    s = Session.from_file(str(SAMPLE), "text")
     assert s.neighbor(-1) is None and s.neighbor(+1) == 1
     s.current_index = 2
     assert s.neighbor(+1) is None and s.neighbor(-1) == 1
@@ -251,7 +251,7 @@ def test_sequential_neighbor():
 def test_random_neighbor(tmp_path):
     rows = tmp_path / "many.csv"
     rows.write_text("text\n" + "".join(f"doc {i}\n" for i in range(50)), encoding="utf-8")
-    s = Session.from_csv(str(rows), "text")
+    s = Session.from_file(str(rows), "text")
     s.set_random_order(True)
     assert s.shuffle_seed
     order = s.shuffled()
@@ -383,7 +383,7 @@ def test_variant_from_an_unlocked_variant_keeps_its_entities(annotated):
 
 
 def test_variant_of_untouched_row_is_saved(tmp_path):
-    s = Session.from_csv(str(SAMPLE), "text", "id")
+    s = Session.from_file(str(SAMPLE), "text", "id")
     d = s.doc(1)
     s.add_variant(d, d, "v1")  # original still in step 1, untouched
     path = tmp_path / "u.curation.json"
@@ -405,14 +405,14 @@ def test_export_with_variants(annotated, tmp_path):
     assert recs[1]["text"] == NEGATED and recs[1]["relations"] == [] and len(recs[1]["entities"]) == 4
     assert all(NEGATED[e["start"]:e["end"]] == e["text"] for e in recs[1]["entities"])
     assert (tmp_path / "out.bio.txt").read_text(encoding="utf-8").count("\n\n") == 2
-    cols, rows = load_csv(str(tmp_path / "out.annotated.csv"))
+    cols, rows = load_table(str(tmp_path / "out.annotated.csv"))
     assert cols[-1] == "variant_of" and len(rows) == 4  # 3 CSV rows + the variant, right after its original
     assert [r["id"] for r in rows] == ["a1", "a1-neg", "a2", "a3"]
     assert rows[1]["source"] == rows[0]["source"] and rows[1]["variant_of"] == "a1"
     assert rows[1]["curated_text"] == NEGATED and rows[0]["curated_text"] == EDITED
     # Variant exported while its original is not: the original row stays, empty.
     doc.done = False
-    _, rows = load_csv(str(tmp_path / "o.annotated.csv")) if export(
+    _, rows = load_table(str(tmp_path / "o.annotated.csv")) if export(
         s, str(tmp_path / "o.jsonl"), only_done=True, bio=False, annotated_csv=True) else (None, None)
     assert [r["id"] for r in rows][:2] == ["a1", "a1-neg"] and rows[0]["curated_text"] == ""
 
@@ -434,3 +434,86 @@ def test_backups_rotate_on_time_not_on_every_save(annotated, tmp_path, monkeypat
     names = sorted(p.name for p in tmp_path.glob("b.curation.json.*"))
     assert names == [f"b.curation.json.{n}" for n in range(1, M.BACKUPS + 1)]
     assert load_session(str(tmp_path / "b.curation.json.5")).docs == s.docs
+
+
+# --- other input formats ---
+
+def test_delimiters_and_encodings(tmp_path):
+    rows = 'id;text\n1;"Lrp, a regulator; of YojI"\n2;Señal\n'
+    (tmp_path / "semi.csv").write_bytes(rows.encode("cp1252"))  # Excel in a Spanish locale
+    cols, got = load_table(str(tmp_path / "semi.csv"))
+    assert cols == ["id", "text"] and got[0]["text"] == "Lrp, a regulator; of YojI" and got[1]["text"] == "Señal"
+    (tmp_path / "t.tsv").write_text("id\ttext\n1\tCRP, cAMP\n", encoding="utf-8")
+    assert load_table(str(tmp_path / "t.tsv"))[1] == [{"id": "1", "text": "CRP, cAMP"}]
+    (tmp_path / "pipe.csv").write_text("﻿id|text\n1|a, b; c\n", encoding="utf-8")  # BOM is stripped
+    assert load_table(str(tmp_path / "pipe.csv")) == (["id", "text"], [{"id": "1", "text": "a, b; c"}])
+    (tmp_path / "one.csv").write_text("text\nno delimiter at all\n", encoding="utf-8")
+    assert load_table(str(tmp_path / "one.csv"))[1] == [{"text": "no delimiter at all"}]
+
+
+def test_txt_and_plain_jsonl(tmp_path):
+    (tmp_path / "d.txt").write_text("First doc.\n\n  Second doc.  \r\n", encoding="utf-8")
+    assert load_table(str(tmp_path / "d.txt")) == (["text"], [{"text": "First doc."}, {"text": "Second doc."}])
+    lines = [{"pmid": 1, "sentence": "CRP activates lacZ.", "meta": {"year": 2001}},
+             {"pmid": 2, "sentence": "Nothing here.", "extra": None}]
+    (tmp_path / "d.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + "\n\n", encoding="utf-8")
+    cols, rows = load_table(str(tmp_path / "d.jsonl"))
+    assert cols == ["pmid", "sentence", "meta", "extra"]
+    assert rows[0] == {"pmid": "1", "sentence": "CRP activates lacZ.", "meta": '{"year": 2001}'} and rows[1]["extra"] == ""
+    s = Session.from_file(str(tmp_path / "d.jsonl"), "sentence", "pmid")
+    assert s.doc(0).doc_id == "1" and s.doc(0).text == "CRP activates lacZ."
+
+
+def test_exported_jsonl_imports_back(annotated, tmp_path):
+    from melquiades.model import count_annotations, read_jsonl
+    s, doc, _ = annotated
+    v = s.add_variant(doc, doc, "neg", keep_relations=True)
+    v.lock(v.text); v.step, v.done = 3, True
+    out = tmp_path / "out.jsonl"
+    export(s, str(out))
+    records = read_jsonl(str(out))
+    assert count_annotations(records) == (2, 8)
+    s2 = Session.from_file(str(out), "text", "id")
+    assert len(s2) == 1  # the variant is not a row of its own
+    stats = s2.import_annotations(records)
+    assert stats == {"docs": 2, "entities": 8, "relations": 4, "variants": 1,
+                     "skipped_entities": 0, "skipped_relations": 0, "skipped_variants": 0}
+    d2 = s2.doc(0)
+    assert (d2.doc_id, d2.step, d2.done) == ("a1", 3, False)  # opens for review
+    assert {(e.type, e.text) for e in d2.entities} == {(e.type, e.text) for e in doc.entities}
+    # The bidirectional pair, exported both ways, comes back as one relation of a bidirectional type.
+    assert {t.name: t.bidirectional for t in s2.relation_types} == {"is_married_to": True, "is_authored_by": False}
+    names = lambda d: sorted((r.type, d.entity(r.head).text, d.entity(r.tail).text) for r in d.relations)
+    assert names(d2) == names(doc)
+    assert [(x.doc_id, x.variant, x.variant_of) for x in d2.variants] == [("a1-neg", "neg", "a1")]
+    assert names(d2.variants[0]) == names(v)
+    # Re-exporting gives the same records.
+    export(s2, str(tmp_path / "again.jsonl"))
+    strip = lambda rs: [{k: x for k, x in r.items() if k not in ("status", "row")} for r in rs]
+    assert strip(read_jsonl(str(tmp_path / "again.jsonl"))) == strip(records)
+    assert s2.import_annotations([{"id": "a1", "text": doc.text}], keep_done=True)["docs"] == 0
+
+
+def test_import_skips_what_does_not_fit(tmp_path):
+    recs = [{"id": "1", "text": "CRP activates lacZ.", "status": "done",
+             "entities": [{"id": "T1", "type": "regulator", "start": 0, "end": 3, "text": "CRP"},
+                          {"id": "T2", "type": "gene", "start": 14, "end": 18, "text": "lacY"},  # wrong text
+                          {"id": "T3", "type": "gene", "start": 14, "end": 99}],                # out of range
+             "relations": [{"type": "activates", "head": "T1", "tail": "T2"}]},
+            {"id": "x-v", "text": "?", "variant_of": "nope"}]
+    path = tmp_path / "pred.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in recs), encoding="utf-8")
+    s = Session.from_file(str(path), "text", "id")
+    stats = s.import_annotations(recs, keep_done=True)
+    assert (stats["entities"], stats["skipped_entities"], stats["skipped_relations"], stats["skipped_variants"]) == (1, 2, 1, 1)
+    assert s.doc(0).done and s.doc(0).step == 2 and [t.name for t in s.entity_types] == ["regulator"]
+
+
+def test_export_never_overwrites_its_source(tmp_path):
+    path = tmp_path / "data.jsonl"
+    path.write_text('{"id": "1", "text": "CRP activates lacZ."}\n', encoding="utf-8")
+    s = Session.from_file(str(path), "text", "id")
+    s.doc(0).lock(s.doc(0).text)
+    with pytest.raises(ValueError):
+        export(s, str(path))
+    assert export(s, str(tmp_path / "data.curated.jsonl"))["docs"] == 1

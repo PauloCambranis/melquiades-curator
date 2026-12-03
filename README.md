@@ -1,6 +1,6 @@
 # Melquiades
 
-A small desktop panel for building NER and relation-extraction training data for BERT from a CSV.
+A small desktop panel for building NER and relation-extraction training data for BERT from a CSV, TSV, text or JSONL file.
 It uses only the Python standard library (Tkinter), so there is nothing else to install.
 
 ## Install
@@ -9,7 +9,7 @@ You need [uv](https://docs.astral.sh/uv/getting-started/installation/) (or pipx)
 ```bash
 uv tool install git+<repo-url>         # e.g. git+https://github.com/<user>/melquiades
 melquiades                             # start empty
-melquiades data.csv                    # open a CSV
+melquiades data.csv                    # open a data file (.csv .tsv .txt .jsonl)
 melquiades data.curation.json          # resume a saved session
 
 uv tool upgrade melquiades             # get the latest version
@@ -30,6 +30,22 @@ On Windows and macOS any Python 3.12+ works. With Homebrew's Python on macOS, ru
 uv run python -m melquiades              # run from the source folder
 uv run pytest                            # tests
 ```
+
+## Input files
+**Open data** reads:
+- **CSV / TSV**: needs a header row. The delimiter (`,` `;` tab or `|`) is detected from the header, so Excel's semicolon "CSV" from Spanish-language locales works. You pick the text column and, optionally, an ID column.
+- **Plain text (`.txt`)**: one document per non-empty line.
+- **JSON Lines (`.jsonl`, `.ndjson`)**: one JSON object per line. Its keys are the columns; non-text values are shown as JSON.
+- **Encodings**: UTF-8 (with or without a BOM) first, then Windows-1252 / Latin-1 for older Excel files.
+
+**Importing annotations.** If a JSONL file is in Melquiades' export format, the column dialog offers **Import annotations**. That format is entities with `start`/`end` character offsets and `type`, and relations by `head`/`tail` id. Use it to pick up an earlier export or to correct a model's predictions.
+- **Steps**: imported documents open in step 2 (step 3 if they have relations) and are not marked done, unless you tick **Keep their 'done' status**.
+- **Variants**: records with `variant_of` become variants of their original.
+- **Bidirectional types**: a relation type that appears in both directions for every pair is recreated as bidirectional, and each pair becomes one relation.
+- **Mismatches**: entities whose offsets don't match their `text` are skipped and counted in the status bar.
+- **Safety**: the export never overwrites the file the documents came from. Its default name is `<name>.curated.jsonl`.
+
+The table can't be `.xlsx`: save it as "CSV UTF-8" first.
 
 ## Workflow (per document)
 1. **Inspect**: edit the text, then press **Lock text**. Unlocking later deletes that document's annotations.

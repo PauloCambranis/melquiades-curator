@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import csv
 import difflib
+import io
 import json
 import random
 import re
@@ -196,10 +197,91 @@ class Session:
     _order_key: tuple | None = field(default=None, repr=False, compare=False)
 
     @classmethod
-    def from_csv(cls, csv_path: str, text_column: str, id_column: str | None = None) -> Session:
-        s = cls(str(Path(csv_path).resolve()), text_column, id_column)
-        s.columns, s.rows = load_csv(csv_path)
+    def from_file(cls, path: str, text_column: str, id_column: str | None = None) -> Session:
+        s = cls(str(Path(path).resolve()), text_column, id_column)
+        s.columns, s.rows = load_table(path)
         return s
+
+    def import_annotations(self, records: list[dict], keep_done: bool = False) -> dict:
+        """Load entities and relations from JSONL records in this app's export format
+        (character offsets, `T` ids, relations by id), e.g. an earlier export or a model's
+        predictions. Annotated documents open in step 2, or 3 if they have relations, and
+        are not done unless `keep_done`. Records with `variant_of` become variants.
+
+        A relation type whose every instance also appears reversed is taken as
+        bidirectional, since the export writes those both ways. Entities whose offsets do
+        not match their text are skipped. Returns counts."""
+        stats = {"docs": 0, "entities": 0, "relations": 0, "variants": 0,
+                 "skipped_entities": 0, "skipped_relations": 0, "skipped_variants": 0}
+        originals = [r for r in records if not r.get("variant_of")]
+        assert len(originals) == len(self.rows), "records do not match the loaded rows"
+        row_of_id = {self.doc(i).doc_id: i for i in range(len(self.rows))}
+        targets = [(self.doc(i), r) for i, r in enumerate(originals)]
+        for r in records:
+            if r.get("variant_of"):
+                orig_row = row_of_id.get(str(r["variant_of"]))
+                text = r.get(self.text_column)
+                if orig_row is None or not isinstance(text, str):
+                    stats["skipped_variants"] += 1
+                    continue
+                orig = self.docs[orig_row]
+                name = _clean_name(str(r.get("variant") or str(r.get("id", "")).removeprefix(orig.doc_id + "-")
+                                       or f"v{len(orig.variants) + 1}"))
+                if any(v.variant == name for v in orig.variants):
+                    stats["skipped_variants"] += 1
+                    continue
+                v = Doc(orig_row, f"{orig.doc_id}-{name}", text, text, variant=name, variant_of=orig.doc_id)
+                orig.variants.append(v)
+                targets.append((v, r))
+                stats["variants"] += 1
+
+        # Relations first pass: which types are written both ways everywhere.
+        pairs: dict[str, list[tuple[int, str, str]]] = {}
+        for n, (_, r) in enumerate(targets):
+            for rel in r.get("relations") or []:
+                if isinstance(rel, dict) and {"type", "head", "tail"} <= rel.keys():
+                    pairs.setdefault(str(rel["type"]), []).append((n, str(rel["head"]), str(rel["tail"])))
+        both_ways = {t for t, ps in pairs.items() if set(ps) == {(n, t_, h) for n, h, t_ in ps}}
+
+        etypes = {t.name for t in self.entity_types}
+        rtypes = {t.name: t for t in self.relation_types}
+        for n, (doc, r) in enumerate(targets):
+            ents, rels = r.get("entities") or [], r.get("relations") or []
+            if not ents:
+                continue
+            doc.step = 2
+            ids = {}
+            for e in ents:
+                try:
+                    start, end, etype = int(e["start"]), int(e["end"]), _clean_name(str(e["type"]))
+                    if not 0 <= start < end <= len(doc.text) or ("text" in e and doc.text[start:end] != e["text"]):
+                        raise ValueError
+                    if etype not in etypes:
+                        self.add_entity_type(etype)
+                        etypes.add(etype)
+                    same = next((x for x in doc.entities if (x.type, x.start, x.end) == (etype, start, end)), None)
+                    ids[str(e.get("id"))] = (same or doc.add_entity(etype, start, end)).id
+                    stats["entities"] += same is None
+                except (KeyError, TypeError, ValueError):
+                    stats["skipped_entities"] += 1
+            for rel in rels:
+                try:
+                    rtype = _clean_name(str(rel["type"]))
+                    head, tail = ids[str(rel["head"])], ids[str(rel["tail"])]
+                    if rtype not in rtypes:
+                        rtypes[rtype] = self.add_relation_type(rtype, bidirectional=str(rel["type"]) in both_ways)
+                    if rtypes[rtype].bidirectional and any(
+                            x.type == rtype and (x.head, x.tail) == (tail, head) for x in doc.relations):
+                        continue  # the other direction of a pair already added
+                    doc.add_relation(rtype, head, tail, rtypes[rtype].bidirectional)
+                    stats["relations"] += 1
+                except (KeyError, TypeError, ValueError):
+                    stats["skipped_relations"] += 1
+            if doc.relations:
+                doc.step = 3
+            doc.done = keep_done and r.get("status") == "done"
+            stats["docs"] += 1
+        return stats
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -397,13 +479,82 @@ def _clean_name(name: str) -> str:
 
 # --- CSV ---
 
-def load_csv(path: str) -> tuple[list[str], list[dict]]:
+DATA_SUFFIXES = (".csv", ".tsv", ".txt", ".jsonl", ".ndjson")
+ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")  # latin-1 accepts any byte, so it always ends the search
+DELIMITERS = ",;\t|"
+
+
+def read_text(path: str) -> tuple[str, str]:
+    """The file's text and the encoding that decoded it."""
+    raw = Path(path).read_bytes()
+    for enc in ENCODINGS:
+        try:
+            return raw.decode(enc), enc
+        except UnicodeDecodeError:
+            pass
+    raise AssertionError("unreachable: latin-1 decodes anything")
+
+
+def guess_delimiter(text: str) -> str:
+    """The delimiter used most in the header line (comma if there is none)."""
+    header = text.split("\n", 1)[0]
+    counts = {d: header.count(d) for d in DELIMITERS}
+    best = max(counts, key=counts.get)
+    return best if counts[best] else ","
+
+
+def load_table(path: str) -> tuple[list[str], list[dict]]:
+    """Read a data file as (columns, rows).
+
+    - .csv / .tsv: header row; the delimiter (, ; tab |) is detected from the header.
+    - .txt: one document per non-empty line, in a column called `text`.
+    - .jsonl / .ndjson: one JSON object per line; its keys are the columns. Records with
+      a `variant_of` are variants exported by this app: they are not rows of their own
+      (see `import_annotations`).
+    """
+    text, _ = read_text(path)
+    suffix = Path(path).suffix.lower()
+    if suffix == ".txt":
+        return ["text"], [{"text": line.strip()} for line in text.splitlines() if line.strip()]
+    if suffix in (".jsonl", ".ndjson"):
+        records = read_jsonl_text(text)
+        columns = list(dict.fromkeys(k for r in records for k in r))
+        rows = [{k: _cell(v) for k, v in r.items()} for r in records if not r.get("variant_of")]
+        return columns, rows
     csv.field_size_limit(sys.maxsize)
-    with open(path, newline="", encoding="utf-8-sig") as f:
-        reader = csv.DictReader(f)
-        # Rows with more cells than the header put extras under the key None; drop them.
-        rows = [{k: v for k, v in r.items() if k is not None} for r in reader]
-        return list(reader.fieldnames or []), rows
+    delimiter = "\t" if suffix == ".tsv" else guess_delimiter(text)
+    reader = csv.DictReader(io.StringIO(text, newline=""), delimiter=delimiter)
+    # Rows with more cells than the header put extras under the key None; drop them.
+    rows = [{k: v for k, v in r.items() if k is not None} for r in reader]
+    return list(reader.fieldnames or []), rows
+
+
+def read_jsonl_text(text: str) -> list[dict]:
+    records = []
+    for n, line in enumerate(text.splitlines(), start=1):
+        if line.strip():
+            rec = json.loads(line)
+            if not isinstance(rec, dict):
+                raise ValueError(f"Line {n} is not a JSON object.")
+            records.append(rec)
+    return records
+
+
+def read_jsonl(path: str) -> list[dict]:
+    return read_jsonl_text(read_text(path)[0])
+
+
+def _cell(v) -> str:
+    """A JSON value as a table cell: strings as they are, anything else as JSON."""
+    if v is None:
+        return ""
+    return v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+
+
+def count_annotations(records: list[dict]) -> tuple[int, int]:
+    """(records with entities, entities) in JSONL records in this app's export format."""
+    with_ents = [r for r in records if isinstance(r.get("entities"), list) and r["entities"]]
+    return len(with_ents), sum(len(r["entities"]) for r in with_ents)
 
 
 def guess_text_column(columns: list[str], rows: list[dict]) -> str:
@@ -467,7 +618,7 @@ def load_session(path: str, csv_override: str | None = None) -> Session:
         if not sibling.exists():
             raise FileNotFoundError(csv_path)
         csv_path = str(sibling)
-    s = Session.from_csv(csv_path, data["text_column"], data.get("id_column"))
+    s = Session.from_file(csv_path, data["text_column"], data.get("id_column"))
     s.entity_types = [EntityType(**t) for t in data["entity_types"]]
     s.relation_types = [RelationType(**t) for t in data["relation_types"]]
     for d in data["docs"]:
@@ -567,6 +718,10 @@ def export(session: Session, jsonl_path: str, only_done: bool = False,
     """Write <name>.jsonl and optionally <name>.bio.txt / <name>.annotated.csv."""
     jsonl_path = Path(jsonl_path)
     stem = jsonl_path.with_suffix("")
+    outputs = [jsonl_path, stem.with_suffix(".bio.txt"), stem.with_suffix(".annotated.csv")]
+    if Path(session.csv_path).resolve() in {p.resolve() for p in outputs}:
+        raise ValueError("The export would overwrite the file the documents were loaded from. "
+                         "Choose another name.")
     # Each original is followed by its variants.
     docs = [d for _, orig in sorted(session.docs.items()) for d in [orig, *orig.variants]
             if d.locked and (d.done or not only_done)]
