@@ -1,6 +1,6 @@
 [project]
 name = "melquiades"
-version = "0.1.0"
+version = "1.0.0"
 description = "Text curation panel for NER / relation-extraction fine-tuning data"
 requires-python = ">=3.12"
 readme = "README.md"
