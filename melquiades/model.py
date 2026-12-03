@@ -720,12 +720,14 @@ def gliner_label(name: str) -> str:
 
 
 def gliner_record(session: Session, doc: Doc) -> tuple[dict, int]:
-    """A training example in GLiNER's format, with relations in GLiREL's.
+    """A training example in GLiNER's format, relations included (GLiNER-relex).
 
     Tokens come from GLiNER's word splitter, so training matches what the model sees at
     prediction time. A token that an entity covers only in part ("CRP" in "CRP-mediated")
     is split at the entity's edge so no annotation is lost; the count of such splits is
-    returned. Token positions are inclusive at both ends, as GLiNER expects."""
+    returned. `ner` spans are token positions, inclusive at both ends; `relations` are
+    [head, tail, label] with head and tail as indices into `ner`. `ner_labels` and
+    `rel_labels` list every type in the session, so absent types count as negatives."""
     cuts = {b for e in doc.entities for b in (e.start, e.end)}
     spans, splits = [], 0
     for m in GLINER_TOKEN_RE.finditer(doc.text):
@@ -735,14 +737,16 @@ def gliner_record(session: Session, doc: Doc) -> tuple[dict, int]:
         spans += list(zip(edges, edges[1:]))
     first = {a: i for i, (a, _) in enumerate(spans)}
     last = {b: i for i, (_, b) in enumerate(spans)}
-    pos = {e.id: (first[e.start], last[e.end]) for e in doc.entities}
+    ordered = doc.sorted_entities()
+    index = {e.id: n for n, e in enumerate(ordered)}
     rec = {"id": doc.doc_id, "tokenized_text": [doc.text[a:b] for a, b in spans],
-           "ner": [[*pos[e.id], gliner_label(e.type)] for e in doc.sorted_entities()]}
+           "ner": [[first[e.start], last[e.end], gliner_label(e.type)] for e in ordered],
+           "relations": sorted([index[h.id], index[t.id], gliner_label(rt)]
+                               for rt, h, t in session.expand_relations(doc)),
+           "ner_labels": [gliner_label(t.name) for t in session.entity_types],
+           "rel_labels": [gliner_label(t.name) for t in session.relation_types]}
     if doc.variant:
         rec["variant_of"] = doc.variant_of
-    end = lambda e: {"mention": e.text, "position": list(pos[e.id]), "type": gliner_label(e.type)}
-    rec["relations"] = [{"head": end(h), "tail": end(t), "relation_text": gliner_label(rt)}
-                        for rt, h, t in session.expand_relations(doc)]
     return rec, splits
 
 

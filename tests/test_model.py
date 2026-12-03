@@ -533,12 +533,14 @@ def test_gliner_export(annotated, tmp_path):
     assert [" ".join(words[a:b + 1]) for a, b, _ in r["ner"]] == [
         "Angela Aguilar", "Cristian Nodal", "Amor Eterno", "Juan Gabriel"]
     assert {lab for *_, lab in r["ner"]} == {"Person", "Song"}
-    rels = {(x["relation_text"], x["head"]["mention"], x["tail"]["mention"]) for x in r["relations"]}
-    assert rels == {("is married to", "Angela Aguilar", "Cristian Nodal"),
-                    ("is married to", "Cristian Nodal", "Angela Aguilar"),
-                    ("is authored by", "Amor Eterno", "Juan Gabriel")}
-    head = r["relations"][0]["head"]
-    assert " ".join(words[head["position"][0]:head["position"][1] + 1]) == head["mention"]
+    # Relations point into the `ner` list, sorted.
+    names = [" ".join(words[a:b + 1]) for a, b, _ in r["ner"]]
+    assert r["relations"] == sorted(r["relations"])
+    assert {(lab, names[h], names[t]) for h, t, lab in r["relations"]} == {
+        ("is married to", "Angela Aguilar", "Cristian Nodal"),
+        ("is married to", "Cristian Nodal", "Angela Aguilar"),
+        ("is authored by", "Amor Eterno", "Juan Gabriel")}
+    assert r["ner_labels"] == ["Person", "Song"] and r["rel_labels"] == ["is married to", "is authored by"]
 
     # Hyphenated words stay whole, as in GLiNER, unless an entity covers part of one.
     s.add_entity_type("gene_regulator")

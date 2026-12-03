@@ -1440,7 +1440,7 @@ class ExportDialog(simpledialog.Dialog):
         ttk.Checkbutton(master, text="BIO token tags (<name>.bio.txt)", variable=self.bio).pack(anchor="w")
         ttk.Checkbutton(master, text="Annotated copy of the CSV (<name>.annotated.csv)",
                         variable=self.csv).pack(anchor="w")
-        ttk.Checkbutton(master, text="GLiNER / GLiREL training data (<name>.gliner.json)",
+        ttk.Checkbutton(master, text="GLiNER / GLiNER-relex training data (<name>.gliner.json)",
                         variable=self.gliner).pack(anchor="w")
         ttk.Checkbutton(master, text="Only documents marked done", variable=self.only_done).pack(
             anchor="w", pady=(6, 0))
